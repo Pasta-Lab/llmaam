@@ -19,6 +19,10 @@ def kontName(k: Kont): String = k match
 
 type Lambda = AExpr.Lam | AExpr.RestLam
 
+def arityMatches(lam: Lambda, n: Int): Boolean = lam match
+  case AExpr.Lam(ps, _) => n == ps.size
+  case AExpr.RestLam(ps, _, _) => n >= ps.size
+
 // A finite, type-based abstract domain.
 enum AbsVal:
   case Num()
@@ -63,6 +67,13 @@ def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
   case _ =>
     println(s"Warning: unknown primitive operation ($op ${vs.map(_.toString).mkString(", ")})")
     Set()
+
+// All ways to pick one value for each argument.
+def combinations(vss: List[Set[AbsVal]]): Set[List[AbsVal]] = vss match
+  case Nil => Set(Nil)
+  case vs :: rest =>
+    val suffixes = combinations(rest)
+    for v <- vs; suffix <- suffixes yield v :: suffix
 
 case class BAddr(x: String, instrumentation: List[Any] = List())
 case class KAddr(instrumentation: List[Any] = List())
@@ -143,8 +154,19 @@ abstract class Analyzer:
       else
         val succs = funVals.flatMap:
           case Prim(op) =>
-            val vs = evalPrimOp(op, argVals)
-            vs.map(VState(_, ρ, σᵥ, σₖ, k, t1))
+            // apply the primitive to each combination of argument values separately
+            val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
+            val values = results.flatten
+            val errors: Set[State] = if results.exists(_.isEmpty) then Set(ErrState()) else Set()
+            if values.isEmpty then errors
+            else
+              val addr = allocBind(s, x, t1)
+              val ρ1 = ρ + (x -> addr)
+              errors ++ values.map { v =>
+                val σᵥ1 = σᵥ ⊔ Map(addr -> Set(v))
+                EState(body, ρ1, σᵥ1, σₖ, k, t1)
+              }
+          case Clo(lam, _) if !arityMatches(lam, args.size) => Set(ErrState())
           case Clo(lam, ρf) =>
             val (params, rest, target) = lam match
               case AExpr.Lam(ps, e) => (ps, None, e)
@@ -156,10 +178,10 @@ abstract class Analyzer:
                 val ρ2 = ρ1 + (x -> addr)
                 val σᵥ2 = σᵥ1 ⊔ Map(addr -> vs)
                 (ρ2, σᵥ2)
-            val kaddr = allocKont(s, target, ρ1, σᵥ, t1)
+            val kaddr = allocKont(s, target, ρ1, σᵥ1, t1)
             val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
             Set(EState(target, ρ1, σᵥ1, σₖ1, KLet(x, ρ, body, kaddr), t1))
-          //case _ => Set(ErrState())
+          case _ => Set(ErrState())
         ("app", if succs.isEmpty then Set(ErrState()) else succs)
     case EState(Let(x, If(cnd, thn, els), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
@@ -175,16 +197,20 @@ abstract class Analyzer:
           EState(br, ρ, σᵥ, σₖ1, KLet(x, ρ, body, kaddr), t1)
         )
     case EState(Let(x, SetVar(y, ae), body), ρ, σᵥ, σₖ, k, _) =>
+      val t1 = tick(s)
       val vs = evalAtom(ae, ρ, σᵥ)
-      if vs.isEmpty then ("var-unbound", Set(ErrState()))
+      if vs.isEmpty || !ρ.contains(y) then ("var-unbound", Set(ErrState()))
       else
         val α = ρ(y)
-        ("set", Set(EState(body, ρ, σᵥ ⊔ Map(α -> vs), σₖ, k, tick(s))))
+        val addr = allocBind(s, x, t1) // x is bound to the void result of set!
+        val ρ1 = ρ + (x -> addr)
+        val σᵥ1 = σᵥ ⊔ Map(α -> vs) ⊔ Map(addr -> Set(UnitVal()))
+        ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
 
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match
     case Nil => seen
     case s :: rest =>
-      println(s"Todo: ${todo.size}, Seen: ${seen.size}")
+      // println(s"Todo: ${todo.size}, Seen: ${seen.size}")
       if seen(s) then drive(rest, seen)
       else if isDone(s) then drive(rest, seen + s)
       else
