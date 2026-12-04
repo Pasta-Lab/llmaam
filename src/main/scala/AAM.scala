@@ -148,64 +148,63 @@ abstract class Analyzer:
           })
     case EState(Let(x, App(fun, args), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
-      val funVals = evalAtom(fun, ρ, σᵥ) // FIXME:
-      val argVals = args.map(evalAtom(_, ρ, σᵥ)) // FIXME: error handling
-      if (funVals.isEmpty || argVals.exists(_.isEmpty)) then ("var-unbound", Set(ErrState()))
-      else
-        val succs = funVals.flatMap:
-          case Prim(op) =>
-            // apply the primitive to each combination of argument values separately
-            val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
-            val values = results.flatten
-            val errors: Set[State] = if results.exists(_.isEmpty) then Set(ErrState()) else Set()
-            if values.isEmpty then errors
-            else
+      val funVals = evalAtom(fun, ρ, σᵥ)
+      val argVals = args.map(evalAtom(_, ρ, σᵥ))
+      if (funVals.isEmpty || argVals.exists(_.isEmpty))
+        return ("var-unbound", Set(ErrState()))
+      val succs = funVals.flatMap:
+        case Prim(op) =>
+          // apply the primitive to each combination of argument values separately
+          val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
+          val values = results.flatten
+          val errors: Set[State] = if results.exists(_.isEmpty) then Set(ErrState()) else Set()
+          if values.isEmpty then errors
+          else
+            val addr = allocBind(s, x, t1)
+            val ρ1 = ρ + (x -> addr)
+            errors ++ values.map { v =>
+              val σᵥ1 = σᵥ ⊔ Map(addr -> Set(v))
+              EState(body, ρ1, σᵥ1, σₖ, k, t1)
+            }
+        case Clo(lam, _) if !arityMatches(lam, args.size) => Set(ErrState())
+        case Clo(lam, ρf) =>
+          val (params, rest, target) = lam match
+            case AExpr.Lam(ps, e) => (ps, None, e)
+            case AExpr.RestLam(ps, r, e) => (ps, Some(r), e)
+          val bindings = params.zip(argVals) ++ rest.toList.map(_ -> Set(ListVal()))
+          val (ρ1, σᵥ1) = bindings.foldLeft((ρf, σᵥ)):
+            case ((ρ1, σᵥ1), (x, vs)) =>
               val addr = allocBind(s, x, t1)
-              val ρ1 = ρ + (x -> addr)
-              errors ++ values.map { v =>
-                val σᵥ1 = σᵥ ⊔ Map(addr -> Set(v))
-                EState(body, ρ1, σᵥ1, σₖ, k, t1)
-              }
-          case Clo(lam, _) if !arityMatches(lam, args.size) => Set(ErrState())
-          case Clo(lam, ρf) =>
-            val (params, rest, target) = lam match
-              case AExpr.Lam(ps, e) => (ps, None, e)
-              case AExpr.RestLam(ps, r, e) => (ps, Some(r), e)
-            val bindings = params.zip(argVals) ++ rest.toList.map(_ -> Set(ListVal()))
-            val (ρ1, σᵥ1) = bindings.foldLeft((ρf, σᵥ)):
-              case ((ρ1, σᵥ1), (x, vs)) =>
-                val addr = allocBind(s, x, t1)
-                val ρ2 = ρ1 + (x -> addr)
-                val σᵥ2 = σᵥ1 ⊔ Map(addr -> vs)
-                (ρ2, σᵥ2)
-            val kaddr = allocKont(s, target, ρ1, σᵥ1, t1)
-            val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
-            Set(EState(target, ρ1, σᵥ1, σₖ1, KLet(x, ρ, body, kaddr), t1))
-          case _ => Set(ErrState())
-        ("app", if succs.isEmpty then Set(ErrState()) else succs)
+              val ρ2 = ρ1 + (x -> addr)
+              val σᵥ2 = σᵥ1 ⊔ Map(addr -> vs)
+              (ρ2, σᵥ2)
+          val kaddr = allocKont(s, target, ρ1, σᵥ1, t1)
+          val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
+          Set(EState(target, ρ1, σᵥ1, σₖ1, KLet(x, ρ, body, kaddr), t1))
+        case _ => Set(ErrState())
+      ("app", if succs.isEmpty then Set(ErrState()) else succs)
     case EState(Let(x, If(cnd, thn, els), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
       val cndVal = evalAtom(cnd, ρ, σᵥ)
-      if cndVal.isEmpty then ("var-unbound", Set(ErrState()))
-      else
-        val branches = cndVal.flatMap:
-          case Bool() => Set(thn, els)
-          case _ => Set(thn)
-        ("if-branch", branches.map: br =>
-          val kaddr = allocKont(s, br, ρ, σᵥ, t1)
-          val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
-          EState(br, ρ, σᵥ, σₖ1, KLet(x, ρ, body, kaddr), t1)
-        )
+      if (cndVal.isEmpty) return ("var-unbound", Set(ErrState()))
+      val branches = cndVal.flatMap:
+        case Bool() => Set(thn, els)
+        case _ => Set(thn)
+      ("if-branch", branches.map: br =>
+        val kaddr = allocKont(s, br, ρ, σᵥ, t1)
+        val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
+        EState(br, ρ, σᵥ, σₖ1, KLet(x, ρ, body, kaddr), t1)
+      )
     case EState(Let(x, SetVar(y, ae), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
       val vs = evalAtom(ae, ρ, σᵥ)
-      if vs.isEmpty || !ρ.contains(y) then ("var-unbound", Set(ErrState()))
-      else
-        val α = ρ(y)
-        val addr = allocBind(s, x, t1) // x is bound to the void result of set!
-        val ρ1 = ρ + (x -> addr)
-        val σᵥ1 = σᵥ ⊔ Map(α -> vs) ⊔ Map(addr -> Set(UnitVal()))
-        ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
+      if (vs.isEmpty || !ρ.contains(y))
+        return ("var-unbound", Set(ErrState()))
+      val α = ρ(y)
+      val addr = allocBind(s, x, t1) // x is bound to the void result of set!
+      val ρ1 = ρ + (x -> addr)
+      val σᵥ1 = σᵥ ⊔ Map(α -> vs) ⊔ Map(addr -> Set(UnitVal()))
+      ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
 
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match
     case Nil => seen
