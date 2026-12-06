@@ -2,7 +2,9 @@ package llmaam.aam
 
 import scala.collection.mutable.{ListBuffer, HashMap}
 import scala.annotation.tailrec
+import scala.concurrent.duration.*
 import llmaam.frontend.anf.{Expr, AExpr, CExpr, Let}
+import java.util.concurrent.TimeoutException
 
 import CExpr.*
 
@@ -205,6 +207,8 @@ abstract class Analyzer:
       val σᵥ1 = σᵥ ⊔ Map(ρ(y) -> vs) ⊔ Map(α -> Set(UnitVal()))
       ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
 
+  val deadline: Deadline = 120.minutes.fromNow
+
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match
     case Nil => seen
     case s :: rest =>
@@ -214,7 +218,10 @@ abstract class Analyzer:
       else
         val (label, successors) = step(s)
         transitions.append((s, label, successors))
-        drive(successors.toList ++ rest, seen + s)
+        if deadline.isOverdue then
+          throw new TimeoutException(s" #States: ${seen.size}, #Edges: ${transitions.size}")
+        else
+          drive(successors.toList ++ rest, seen + s)
 
   def inject(e: Expr): State = EState(e, Map.empty, Map.empty, Map.empty, KHalt(), Nil)
 
@@ -263,3 +270,6 @@ abstract class Analyzer:
     val command = s"dot -Tpdf result/${filename} -o result/${filename.replace(".dot", ".pdf")}"
     println("Executing command: " + command)
     command.!
+
+trait Timeout(override val deadline: Deadline):
+  self: Analyzer =>

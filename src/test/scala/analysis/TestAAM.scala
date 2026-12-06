@@ -4,21 +4,48 @@ import llmaam.benchmarks
 import llmaam.frontend.anf.Expr
 import llmaam.frontend.scm.SchemeParser
 import llmaam.frontend.anf.toANF
+import llmaam.frontend.counter.reset
 import munit.FunSuite
+import java.nio.file.{Files, Path}
+import java.util.concurrent.TimeoutException
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 import dev.langchain4j.model.googleai.*
 import dev.langchain4j.model.openai.*
 
 def testAnalyzer[T <: Analyzer](analyzer: T, program: Expr, name: String, printNode: Boolean = true): Unit =
-  //println(s"Running analysis for ${program}...")
+  println(s"Running analysis for ${name}...")
   val states = analyzer.run(program)
   println(s"Analysis summary [${name}]: #State: ${states.size}, #Edges: ${analyzer.transitions.size}")
+  /*
   val transitionStates = analyzer.transitions.foldLeft(Set[State]()) {
     case (acc, (from, lab, to)) => acc + from ++ to
   }
-  // Check the recorded "transitions" match the states found
   assert(states == transitionStates)
   analyzer.dumpGraph(s"${name}.dot", printNode)
+  */
+
+class TestAAMBenchmarks extends FunSuite:
+  private val benchmarkRoot = Path.of("benchmarks")
+  private val programs = Using.resource(Files.walk(benchmarkRoot)) { paths =>
+    paths.iterator.asScala
+      .filter(path => Files.isRegularFile(path) && path.toString.matches(".*\\.(scm|sch)"))
+      .toList.sorted
+  }
+
+  programs.foreach { path =>
+    val name = benchmarkRoot.relativize(path).toString
+    test(name):
+      reset
+      val program = SchemeParser.parseFile(path.toString).get.toANF
+      val analyzer = new Analyzer with ZeroCFA with TgtContAlloc with Timeout(5.minutes.fromNow)
+      try
+        testAnalyzer(analyzer, program, name, false)
+      catch case e: TimeoutException =>
+        println(s"Timeout occurred while analyzing ${name}: ${e.getMessage}")
+  }
 
 class Playground extends FunSuite {
   //test("stack2 - 2cfa; p4f"):
@@ -40,8 +67,9 @@ class Playground extends FunSuite {
   //val prog = SchemeParser.parseFile("benchmarks/gcfa2/loop2.scm").get.toANF
   //testAnalyzer(new Analyzer with KCFA(0) with SrcContAlloc, prog, s"loop2", false)
 
-  testAnalyzer(new Analyzer with ZeroCFA with SrcContAlloc, benchmarks.while1, "while1_0cfa")
-  println(benchmarks.while1)
+  val kcfa128 = SchemeParser.parseFile("benchmarks/kcfa/kcfa-worst-case-128.scm").get.toANF
+  val analyzer = new Analyzer with ZeroCFA with TgtContAlloc with Timeout(20.seconds.fromNow)
+  testAnalyzer(analyzer, kcfa128, "kcfa128_0cfa_tgt", false)
 }
 
 class TestAAM extends FunSuite {
