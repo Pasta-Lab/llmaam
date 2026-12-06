@@ -1,9 +1,11 @@
 package llmaam.aam
 
-import llmaam.frontend.anf.{Expr, Let, CExpr}
+import llmaam.frontend.anf.{Expr, Let, AExpr, CExpr}
 import Kont.*
 import AbsVal.*
 import State.*
+import AExpr.*
+import CExpr.*
 
 /* Some baseline AAM allocation strategies.
  *
@@ -30,7 +32,10 @@ trait ZeroCFA:
 trait KCFA(k: Int):
   self: Analyzer =>
   def tick(s: State): Time = s match
-    case EState(e @ Let(_, _: CExpr.App, _), _, _, _, _, t) => (e :: t).take(k)
+    case EState(Let(_, e@App(fun, args), _), _, _, _, _, t) =>
+      fun match
+        case Var(f) if primitives(f) => t // Note: we omit calls of primitives
+        case _ => (e :: t).take(k)
     case EState(_, _, _, _, _, t) => t // doesn't tick if not a call
     case VState(_, _, _, _, _, t) => t // value state doesn't tick
     case ErrState() => Nil
@@ -40,20 +45,37 @@ trait SrcContAlloc:
   self: Analyzer =>
   def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
     val EState(e, _, _, _, _, _) = s
+    KAddr(List(e))
+
+trait SrcTimeContAlloc:
+  self: Analyzer =>
+  def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
+    val EState(e, _, _, _, _, _) = s
     KAddr(List(e, t))
 
 trait TgtContAlloc:
   self: Analyzer =>
   def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
+    KAddr(List(e1))
+
+trait TgtTimeContAlloc:
+  self: Analyzer =>
+  def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
     KAddr(List(e1, t))
 
+// This is equivalent to SrcTimeContAlloc, when k=1 for time.
 trait SrcTgtContAlloc:
   self: Analyzer =>
   def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
     val EState(e, _, _, _, _, _) = s
-    KAddr(List(e1, e, t))
+    KAddr(List(e1, e))
 
 trait P4FContAlloc:
+  self: Analyzer =>
+  def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
+    KAddr(List(e1, ρ1))
+
+trait P4FTimeContAlloc:
   self: Analyzer =>
   def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
     KAddr(List(e1, ρ1, t))
@@ -62,4 +84,4 @@ trait AACContAlloc:
   self: Analyzer =>
   def allocKont(s: State, e1: Expr, ρ1: Env, σᵥ1: BStore, t: Time): KAddr =
     val EState(e, ρ, σ, _, _, _) = s
-    KAddr(List(e1, ρ1, e, ρ, σ)) // XXX: is ρ necessary?
+    KAddr(List(e1, ρ1, e, ρ, σ))

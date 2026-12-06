@@ -41,15 +41,15 @@ enum AbsVal:
     case SymVal() => "Symbol"
     case ListVal() => "List" // FIXME: this is too coarse
     case UnitVal() => "()"
-    case Prim(op) => s"Primitive($op)"
+    case Prim(op) => op
     case Clo(lam, ρ) => s"⟨$lam, $ρ⟩"
 
 import AbsVal.*
 
-private val arithmetic = Set("+", "-", "*", "/", "%")
-private val relations = Set(">", "<", ">=", "<=", "==", "!=", "=")
-private val logic = Set("&", "|", "and", "or", "!", "not")
-private val primitives = arithmetic ++ relations ++ logic ++
+val arithmetic = Set("+", "-", "*", "/", "%")
+val relations = Set(">", "<", ">=", "<=", "==", "!=", "=")
+val logic = Set("&", "|", "and", "or", "!", "not")
+val primitives = arithmetic ++ relations ++ logic ++
   Set("display", "input", "list", "quote", "eq?", "eqv?", "equal?")
 
 def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
@@ -81,7 +81,7 @@ case class KAddr(instrumentation: List[Any] = List())
 type Env = Map[String, BAddr]
 type BStore = Map[BAddr, Set[AbsVal]]
 type KStore = Map[KAddr, Set[Kont]]
-type Time = List[Expr]
+type Time = List[Expr | CExpr]
 
 enum State:
   case EState(e: Expr, ρ: Env, σᵥ: BStore, σₖ: KStore, k: Kont, t: Time)
@@ -200,10 +200,9 @@ abstract class Analyzer:
       val vs = evalAtom(ae, ρ, σᵥ)
       if (vs.isEmpty || !ρ.contains(y))
         return ("var-unbound", Set(ErrState()))
-      val α = ρ(y)
-      val addr = allocBind(s, x, t1) // x is bound to the void result of set!
-      val ρ1 = ρ + (x -> addr)
-      val σᵥ1 = σᵥ ⊔ Map(α -> vs) ⊔ Map(addr -> Set(UnitVal()))
+      val α = allocBind(s, x, t1) // x is bound to the void result of set!
+      val ρ1 = ρ + (x -> α)
+      val σᵥ1 = σᵥ ⊔ Map(ρ(y) -> vs) ⊔ Map(α -> Set(UnitVal()))
       ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
 
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match

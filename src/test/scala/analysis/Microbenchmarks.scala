@@ -9,7 +9,7 @@ import Kont.*
 
 // AI-generated tests
 
-class TestANFAAM extends FunSuite:
+class TestMicroBenchmarks extends FunSuite:
   private def program(source: String): Expr =
     SchemeParser(source).getOrElse(fail(s"Could not parse $source")).toANF
 
@@ -124,12 +124,18 @@ class TestANFAAM extends FunSuite:
     assertEquals(answers(machine.run(expr)), Set[AbsVal](Num()))
     assertEquals(calls.toList, List((target, Map("arg" -> BAddr("arg")), Map(BAddr("arg") -> Set[AbsVal](Num())))))
 
-  test("k-CFA ticks the enclosing let call site only"):
+  test("k-CFA records nonprimitive applications and skips primitive calls"):
     val machine = new Analyzer with KCFA(1) with P4FContAlloc
-    val expr = program("(+ 1 2)")
-    assertEquals(machine.tick(machine.inject(expr)), List(expr))
-    val value = VState(Num(), Map.empty, Map.empty, Map.empty, KHalt(), List(expr))
-    assertEquals(machine.tick(value), List(expr))
+    val app = C.App(A.Lam(List("x"), A.Var("x")), List(A.IntLit(1)))
+    val expr = Let("result", app, A.Var("result"))
+    assertEquals(machine.tick(machine.inject(expr)), List(app))
+    val history: Time = List(app)
+    val primitive = program("(+ 1 2)")
+    assertEquals(machine.tick(machine.inject(primitive)), Nil)
+    val primitiveState = EState(primitive, Map.empty, Map.empty, Map.empty, KHalt(), history)
+    assertEquals(machine.tick(primitiveState), history)
+    val value = VState(Num(), Map.empty, Map.empty, Map.empty, KHalt(), history)
+    assertEquals(machine.tick(value), history)
     assertEquals(machine.tick(machine.inject(A.IntLit(1))), Nil)
 
   test("allocation strategies all run the ANF higher-order example"):
