@@ -28,14 +28,11 @@ def testAnalyzer[T <: Analyzer](analyzer: T, program: Expr, name: String, printN
   */
 
 class TestAAMBenchmarks extends FunSuite:
-  private val benchmarkRoot = Path.of("benchmarks")
-  private val programs = Using.resource(Files.walk(benchmarkRoot)) { paths =>
-    paths.iterator.asScala
-      .filter(path => Files.isRegularFile(path) && path.toString.matches(".*\\.(scm|sch)"))
-      .toList.sorted
-  }
+  import llmaam.benchmarks.benchmarks
+  override val munitTimeout = 6.minutes
 
-  programs.foreach { path =>
+  val benchmarkRoot = Path.of("benchmarks")
+  benchmarks.foreach { path =>
     val name = benchmarkRoot.relativize(path).toString
     test(name):
       reset
@@ -45,6 +42,7 @@ class TestAAMBenchmarks extends FunSuite:
         testAnalyzer(analyzer, program, name, false)
       catch case e: TimeoutException =>
         println(s"Timeout occurred while analyzing ${name}: ${e.getMessage}")
+        throw e
   }
 
 class Playground extends FunSuite {

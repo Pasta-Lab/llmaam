@@ -189,21 +189,7 @@ class TestANF extends FunSuite:
     assert(error.getMessage.contains("macro expansion"))
 
 class TestANFBenchmarks extends FunSuite:
-  private val excluded = Set(
-    // Unsupported syntax forms.
-    "benchmarks/oaam/CM.sch",
-    "benchmarks/oaam/toplas98/handle.scm",
-    "benchmarks/oaam/toplas98/nucleic2.sch",
-    "benchmarks/oaam/toplas98/splay.scm"
-  )
-
-  private val benchmarks = Using.resource(Files.walk(Path.of("benchmarks"))) { paths =>
-    paths.iterator.asScala
-      .filter(_.toString.matches(".*\\.(scm|sch)"))
-      .filterNot(p => excluded(p.toString))
-      .toList.sorted
-  }
-
+  import llmaam.benchmarks.benchmarks
   benchmarks.foreach { path =>
     test(s"parse and normalize $path"):
       reset

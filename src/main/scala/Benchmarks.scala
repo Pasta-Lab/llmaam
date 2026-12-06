@@ -2,11 +2,34 @@ package llmaam.benchmarks
 
 import llmaam.frontend.anf.{Expr, toANF}
 import llmaam.frontend.scm.SchemeParser
+import scala.util.Using
+import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
 // Some micro benchmarks.
 
 private def program(source: String): Expr =
   SchemeParser(source).getOrElse(throw new IllegalArgumentException(s"Invalid example: $source")).toANF
+
+val excluded = Set(
+  // Unsupported syntax forms.
+  "benchmarks/oaam/CM.sch",
+  "benchmarks/oaam/toplas98/handle.scm",
+  "benchmarks/oaam/toplas98/nucleic2.sch",
+  "benchmarks/oaam/toplas98/splay.scm"
+)
+
+// Benchmark programs collected in folder `benchmarks`.
+// Some programs with macros are excluded.
+
+val benchmarks = Using.resource(Files.walk(Path.of("benchmarks"))) { paths =>
+  paths.iterator.asScala
+    .filter(_.toString.matches(".*\\.(scm|sch)"))
+    .filterNot(p => excluded(p.toString))
+    .toList.sorted
+}
+
+// Some microbenchmarks
 
 val app1 = program("((lambda (x) (+ x 1)) 2)")
 
