@@ -16,6 +16,8 @@ enum AExpr extends Expr:
   case FloatLit(x: Double)
   case BoolLit(x: Boolean)
   case CharLit(x: Char)
+  case StrLit(x: String)
+  case ComplexLit(real: Double, imag: Double)
   case Sym(x: String)
   case Void()
   case Lam(params: List[String], body: Expr)
@@ -59,7 +61,8 @@ private def assignedVariables(expr: S.Expr): Set[String] =
       combine(key :: otherwise :: bs.flatMap(b => b.cases :+ b.thn))
     case S.SyntaxForm(d) =>
       throw new IllegalArgumentException(s"ANF requires macro expansion: ${d.pretty}")
-    case S.Var(_) | S.IntLit(_) | S.FloatLit(_) | S.BoolLit(_) | S.CharLit(_) | S.SSym(_) | S.Void() =>
+    case S.Var(_) | S.IntLit(_) | S.FloatLit(_) | S.ComplexLit(_, _) | S.BoolLit(_) | S.CharLit(_) |
+         S.StrLit(_) | S.SSym(_) | S.Void() =>
       Set.empty
     case other => throw new IllegalArgumentException(s"Unsupported Scheme AST: $other")
 
@@ -116,8 +119,10 @@ private class Normalizer(assigned: Set[String]):
   def normalize(e: S.Expr, env: Env, k: Kont): Expr = e match
     case S.IntLit(n) => k(AExpr.IntLit(n))
     case S.FloatLit(n) => k(AExpr.FloatLit(n))
+    case S.ComplexLit(r, i) => k(AExpr.ComplexLit(r, i))
     case S.BoolLit(b) => k(AExpr.BoolLit(b))
     case S.CharLit(c) => k(AExpr.CharLit(c))
+    case S.StrLit(s) => k(AExpr.StrLit(s))
     case S.SSym(s) => k(AExpr.Sym(s))
     case S.Void() => k(AExpr.Void())
     case S.Var(x) =>

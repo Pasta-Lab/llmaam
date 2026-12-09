@@ -90,8 +90,8 @@ class TestParser extends FunSuite {
     assert(SchemeParser("0.00000") == Some(FloatLit(0.0)))
 
   test("complex"):
-    assert(SchemeParser("3.14+2.7i") == Some(App(Var("vector"), List(FloatLit(3.14), FloatLit(2.7)))))
-    assert(SchemeParser("-3.14-2.7i") == Some(App(Var("vector"), List(FloatLit(-3.14), FloatLit(-2.7)))))
+    assert(SchemeParser("3.14+2.7i") == Some(ComplexLit(3.14, 2.7)))
+    assert(SchemeParser("-3.14-2.7i") == Some(ComplexLit(-3.14, -2.7)))
 
   test("arith"):
     val actual = SchemeParser("(+ (- a b) (* (/ 2 3) 4))")

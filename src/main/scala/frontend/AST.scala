@@ -21,6 +21,8 @@ case class IntLit(x: Int) extends Expr with AtomExpr
 case class FloatLit(x: Double) extends Expr with AtomExpr
 case class BoolLit(x: Boolean) extends Expr with AtomExpr
 case class CharLit(x: Char) extends Expr with AtomExpr
+case class StrLit(x: String) extends Expr with AtomExpr
+case class ComplexLit(real: Double, imag: Double) extends Expr with AtomExpr
 case class If(cnd: Expr, thn: Expr, els: Expr) extends Expr with AtomExpr
 
 sealed trait CondBrTrait
@@ -61,8 +63,17 @@ private def renderScheme(e: Expr, generatedPrefix: String): String =
     case CharLit(' ') => "#\\space"
     case CharLit('\n') => "#\\newline"
     case CharLit(c) => "#\\" + c
+    case StrLit(s) =>
+      // Escape only what the reader's escape processing turns back into the same characters.
+      "\"" + s.flatMap {
+        case '\\' => "\\\\"
+        case '"' => "\\\""
+        case '\n' => "\\n"
+        case c => c.toString
+      } + "\""
     case IntLit(n) => n.toString
     case FloatLit(n) => n.toString
+    case ComplexLit(r, i) => s"$r${if i.toString.startsWith("-") then "" else "+"}${i}i"
     case BoolLit(b) => if b then "#t" else "#f"
     case SetVar(x, rhs) => s"(set! ${name(x)} ${render(rhs)})"
     case Define(x, rhs) => s"(define ${name(x)} ${render(rhs)})"
@@ -105,8 +116,10 @@ extension (e: Expr)
     case Void() => 1
     case SSym(x) => 1
     case CharLit(x)   => 1
+    case StrLit(x)    => 1
     case IntLit(x)    => 1
     case FloatLit(x)  => 1
+    case ComplexLit(r, i) => 1
     case BoolLit(x)   => 1
     case SetVar(x, e)  => 1 + e.size
     case Define(x, e) => 1 + e.size
@@ -135,8 +148,10 @@ extension (e: Expr)
       case Void() => Set()
       case SSym(x) => Set()
       case CharLit(x)   => Set()
+      case StrLit(x)    => Set()
       case IntLit(x)    => Set()
       case FloatLit(x)  => Set()
+      case ComplexLit(r, i) => Set()
       case BoolLit(x)   => Set()
       case SetVar(x, e)  => e.free
       case Define(x, e) => e.free - x
@@ -165,8 +180,10 @@ object AlphaRenamer {
       case Void() => (e, map)
       case SSym(x) => (e, map)
       case CharLit(x)   => (e, map)
+      case StrLit(x)    => (e, map)
       case IntLit(x)    => (e, map)
       case FloatLit(x)  => (e, map)
+      case ComplexLit(r, i) => (e, map)
       case BoolLit(x)   => (e, map)
       case SetVar(x, e)  =>
         val (ne, nm) = alpha(e, map)

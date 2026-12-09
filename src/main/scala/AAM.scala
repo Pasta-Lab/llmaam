@@ -31,6 +31,7 @@ enum AbsVal:
   case Bool()
   case CharVal()
   case SymVal()
+  case StrVal()
   case ListVal() // FIXME
   case UnitVal()
   case Prim(op: String)
@@ -41,6 +42,7 @@ enum AbsVal:
     case Bool() => "𝔹"
     case CharVal() => "Char"
     case SymVal() => "Symbol"
+    case StrVal() => "String"
     case ListVal() => "List" // FIXME: this is too coarse
     case UnitVal() => "()"
     case Prim(op) => op
@@ -48,24 +50,55 @@ enum AbsVal:
 
 import AbsVal.*
 
-val arithmetic = Set("+", "-", "*", "/", "%")
-val relations = Set(">", "<", ">=", "<=", "==", "!=", "=")
+val arithmetic = Set("+", "-", "*", "/", "%",
+  "sub1", "abs", "min", "gcd", "modulo", "quotient", "remainder", "expt", "ceiling", "random",
+  "sqrt", "log", "sin", "cos", "atan", "bitwise-and", "bitwise-not",
+  "fl+", "fl-", "fl*", "fl/", "->fl", "flsqrt", "flsin", "flcos", "flatan",
+  "make-rectangular", "make-polar", "real-part", "imag-part")
+val relations = Set(">", "<", ">=", "<=", "==", "!=", "=", "fl<", "fl<=", "fl=", "fl>")
 val logic = Set("&", "|", "and", "or", "!", "not")
-val primitives = arithmetic ++ relations ++ logic ++
+val predicates = Set("zero?", "odd?", "even?", "negative?", "integer?", "number?",
+  "string?", "char?", "symbol?", "boolean?", "procedure?")
+val strings = Set("string-length", "string-ref", "string-append", "string<?", "symbol->string",
+  "string->symbol", "number->string", "char->integer", "char-alphabetic?", "char-numeric?", "char=?")
+val io = Set("error", "time", "newline", "write")
+val primitives = arithmetic ++ relations ++ logic ++ predicates ++ strings ++ io ++
   Set("display", "input", "list", "quote", "eq?", "eqv?", "equal?")
 
 def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
-  case "display" if vs.size == 1 => Set(UnitVal())
+  case "display" | "write" if vs.size == 1 => Set(UnitVal())
+  case "newline" if vs.isEmpty => Set(UnitVal())
   case "input" if vs.isEmpty => Set(Num())
+  // The program signals an error, so the call has no value.
+  case "error" => Set()
+  case "time" if vs.size == 1 => vs.head
   case "list" => Set(ListVal()) // FIXME
   case "quote" if vs.size == 1 => vs.head // FIXME
   case "eq?" | "eqv?" | "equal?" if vs.size == 2 => Set(Bool())
   case "not" | "!" if vs.size == 1 => Set(Bool())
+  case "zero?" | "odd?" | "even?" | "negative?" if vs == List(Set(Num())) => Set(Bool())
+  case "integer?" | "number?" | "string?" | "char?" | "symbol?" | "boolean?" | "procedure?" if vs.size == 1 =>
+    Set(Bool())
   case "and" | "or" | "&" | "|" if vs.forall(_ == Set(Bool())) => Set(Bool())
-  case "+" | "*" if vs.forall(_ == Set(Num())) => Set(Num())
-  case "-" | "/" if vs.nonEmpty && vs.forall(_ == Set(Num())) => Set(Num())
-  case "%" if vs.size == 2 && vs.forall(_ == Set(Num())) => Set(Num())
+  case "+" | "*" | "gcd" | "bitwise-and" | "fl+" | "fl*" if vs.forall(_ == Set(Num())) => Set(Num())
+  case "-" | "/" | "min" | "fl-" | "fl/" if vs.nonEmpty && vs.forall(_ == Set(Num())) => Set(Num())
+  case "%" | "modulo" | "quotient" | "remainder" | "expt" | "make-rectangular" | "make-polar"
+      if vs.size == 2 && vs.forall(_ == Set(Num())) => Set(Num())
+  case "log" | "atan" if (vs.size == 1 || vs.size == 2) && vs.forall(_ == Set(Num())) => Set(Num())
+  case "sub1" | "abs" | "ceiling" | "random" | "sqrt" | "sin" | "cos" | "bitwise-not" |
+       "->fl" | "flsqrt" | "flsin" | "flcos" | "flatan" | "real-part" | "imag-part" if vs == List(Set(Num())) => Set(Num())
+  case "fl<" | "fl<=" | "fl=" | "fl>" if vs.nonEmpty && vs.forall(_ == Set(Num())) => Set(Bool())
   case o if relations(o) && vs.size >= 2 && vs.forall(_ == Set(Num())) => Set(Bool())
+  case "string-length" if vs == List(Set(StrVal())) => Set(Num())
+  case "string-ref" if vs == List(Set(StrVal()), Set(Num())) => Set(CharVal())
+  case "string-append" if vs.forall(_ == Set(StrVal())) => Set(StrVal())
+  case "string<?" if vs.nonEmpty && vs.forall(_ == Set(StrVal())) => Set(Bool())
+  case "symbol->string" if vs == List(Set(SymVal())) => Set(StrVal())
+  case "string->symbol" if vs == List(Set(StrVal())) => Set(SymVal())
+  case "number->string" if (vs.size == 1 || vs.size == 2) && vs.forall(_ == Set(Num())) => Set(StrVal())
+  case "char->integer" if vs == List(Set(CharVal())) => Set(Num())
+  case "char-alphabetic?" | "char-numeric?" if vs == List(Set(CharVal())) => Set(Bool())
+  case "char=?" if vs.nonEmpty && vs.forall(_ == Set(CharVal())) => Set(Bool())
   case _ =>
     println(s"Warning: unknown primitive operation ($op ${vs.map(_.toString).mkString(", ")})")
     Set()
@@ -109,9 +142,10 @@ abstract class Analyzer:
     case _ => false
 
   def evalAtom(a: AExpr, ρ: Env, σᵥ: BStore): Set[AbsVal] = a match
-    case AExpr.IntLit(_) | AExpr.FloatLit(_) => Set(Num())
+    case AExpr.IntLit(_) | AExpr.FloatLit(_) | AExpr.ComplexLit(_, _) => Set(Num())
     case AExpr.BoolLit(_) => Set(Bool())
     case AExpr.CharLit(_) => Set(CharVal())
+    case AExpr.StrLit(_) => Set(StrVal())
     case AExpr.Sym(_) => Set(SymVal())
     case AExpr.Void() => Set(UnitVal())
     case lam: AExpr.Lam => Set(Clo(lam, ρ))

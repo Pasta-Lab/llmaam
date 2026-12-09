@@ -26,10 +26,10 @@ object SchemeParser extends SchemeTokenParser:
     case str if str.startsWith("\"") =>
       val chars = try StringContext.processEscapes(str.tail.init)
                   catch case _: StringContext.InvalidEscapeException => invalid("a string escape", Atom(str))
-      App(Var("vector"), chars.toList.map(CharLit.apply))
+      StrLit(chars)
     case integer() => IntLit(s.toIntOption.getOrElse(invalid("a representable integer", Atom(s))))
     case decimal() => FloatLit(s.toDouble)
-    case complex(r, i) => App(Var("vector"), List(FloatLit(r.toDouble), FloatLit(i.toDouble)))
+    case complex(r, i) => ComplexLit(r.toDouble, i.toDouble)
     case identifier() => if quoted then SSym(s) else Var(s)
     case _ => invalid("an identifier or literal", Atom(s))
 
