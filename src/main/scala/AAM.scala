@@ -32,8 +32,10 @@ enum AbsVal:
   case CharVal()
   case SymVal()
   case StrVal()
-  case ListVal() // FIXME
   case UnitVal()
+  case NilVal()
+  case PairVal(car: AbsVal, cdr: AbsVal) // at most pairBound pair nodes, see Lists.scala
+  case TopList(kinds: Set[AbsVal])       // a larger pair structure, by the kinds of values in it
   case Prim(op: String)
   case Clo(lam: Lambda, ρ: Env)
 
@@ -43,8 +45,10 @@ enum AbsVal:
     case CharVal() => "Char"
     case SymVal() => "Symbol"
     case StrVal() => "String"
-    case ListVal() => "List" // FIXME: this is too coarse
     case UnitVal() => "()"
+    case NilVal() => "'()"
+    case PairVal(a, d) => s"($a . $d)"
+    case TopList(kinds) => s"List{${kinds.map(_.toString).toList.sorted.mkString(", ")}}"
     case Prim(op) => op
     case Clo(lam, ρ) => s"⟨$lam, $ρ⟩"
 
@@ -62,17 +66,28 @@ val predicates = Set("zero?", "odd?", "even?", "negative?", "integer?", "number?
 val strings = Set("string-length", "string-ref", "string-append", "string<?", "symbol->string",
   "string->symbol", "number->string", "char->integer", "char-alphabetic?", "char-numeric?", "char=?")
 val io = Set("error", "time", "newline", "write")
-val primitives = arithmetic ++ relations ++ logic ++ predicates ++ strings ++ io ++
+val cxrs = Set("caar", "cadr", "cdar", "cddr", "caadr", "caddr", "cdadr", "cdddr", "cadddr")
+val lists = Set("cons", "car", "cdr", "null?", "pair?", "list?", "length", "append", "list->string") ++ cxrs
+val primitives = arithmetic ++ relations ++ logic ++ predicates ++ strings ++ io ++ lists ++
   Set("display", "input", "list", "quote", "eq?", "eqv?", "equal?")
 
-def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
+def evalPrimOp(op: String, vs: List[Set[AbsVal]], pairBound: Int): Set[AbsVal] = op match
   case "display" | "write" if vs.size == 1 => Set(UnitVal())
   case "newline" if vs.isEmpty => Set(UnitVal())
   case "input" if vs.isEmpty => Set(Num())
   // The program signals an error, so the call has no value.
   case "error" => Set()
   case "time" if vs.size == 1 => vs.head
-  case "list" => Set(ListVal()) // FIXME
+  // pairs and lists, see Lists.scala
+  case "list" => Set(mkList(vs.map(_.head), pairBound))
+  case "cons" if vs.size == 2 => Set(cons(vs(0).head, vs(1).head, pairBound))
+  case "car" if vs.size == 1 => orUnknown(op, vs, carOf(vs.head.head))
+  case "cdr" if vs.size == 1 => orUnknown(op, vs, cdrOf(vs.head.head))
+  case c if cxrs(c) && vs.size == 1 => orUnknown(op, vs, cxrOf(c, vs.head.head))
+  case "null?" | "pair?" | "list?" if vs.size == 1 => Set(Bool())
+  case "length" if vs.size == 1 && listEnd(vs.head.head) != Some(false) => Set(Num())
+  case "append" => orUnknown(op, vs, appendAll(vs.map(_.head), pairBound).toSet)
+  case "list->string" if vs.size == 1 && allChars(vs.head.head) != Some(false) => Set(StrVal())
   case "quote" if vs.size == 1 => vs.head // FIXME
   case "eq?" | "eqv?" | "equal?" if vs.size == 2 => Set(Bool())
   case "not" | "!" if vs.size == 1 => Set(Bool())
@@ -99,9 +114,22 @@ def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
   case "char->integer" if vs == List(Set(CharVal())) => Set(Num())
   case "char-alphabetic?" | "char-numeric?" if vs == List(Set(CharVal())) => Set(Bool())
   case "char=?" if vs.nonEmpty && vs.forall(_ == Set(CharVal())) => Set(Bool())
-  case _ =>
-    println(s"Warning: unknown primitive operation ($op ${vs.map(_.toString).mkString(", ")})")
-    Set()
+  case _ => unknownPrimitive(op, vs)
+
+def unknownPrimitive(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] =
+  println(s"Warning: unknown primitive operation ($op ${vs.map(_.toString).mkString(", ")})")
+  Set()
+
+// An empty result means the call is certainly illegal.
+def orUnknown(op: String, vs: List[Set[AbsVal]], result: Set[AbsVal]): Set[AbsVal] =
+  if result.isEmpty then unknownPrimitive(op, vs) else result
+
+// `list`, or `cons` with two arguments, with more argument combinations than this builds one TopList.
+val combinationLimit = 64
+
+def tooManyCombinations(op: String, vss: List[Set[AbsVal]]): Boolean =
+  val count = vss.foldLeft(1L)((n, vs) => math.min(n * vs.size, combinationLimit + 1))
+  (op == "list" || (op == "cons" && vss.size == 2)) && count > combinationLimit
 
 // All ways to pick one value for each argument.
 def combinations(vss: List[Set[AbsVal]]): Set[List[AbsVal]] = vss match
@@ -191,7 +219,9 @@ abstract class Analyzer:
       val succs = funVals.flatMap:
         case Prim(op) =>
           // apply the primitive to each combination of argument values separately
-          val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
+          val results =
+            if tooManyCombinations(op, argVals) then Set(Set(builderSummary(op, argVals)))
+            else combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v)), pairBound))
           val values = results.flatten
           val errors: Set[State] = if results.exists(_.isEmpty) then Set(ErrState()) else Set()
           if values.isEmpty then errors
@@ -207,7 +237,7 @@ abstract class Analyzer:
           val (params, rest, target) = lam match
             case AExpr.Lam(ps, e) => (ps, None, e)
             case AExpr.RestLam(ps, r, e) => (ps, Some(r), e)
-          val bindings = params.zip(argVals) ++ rest.toList.map(_ -> Set(ListVal()))
+          val bindings = params.zip(argVals) ++ rest.toList.map(_ -> restList(argVals.drop(params.size)))
           val (ρ1, σᵥ1) = bindings.foldLeft((ρf, σᵥ)):
             case ((ρ1, σᵥ1), (x, vs)) =>
               val addr = allocBind(s, x, t1)
@@ -242,6 +272,13 @@ abstract class Analyzer:
       ("set", Set(EState(body, ρ1, σᵥ1, σₖ, k, t1)))
 
   val deadline: Deadline = 120.minutes.fromNow
+
+  // pair structures with more pair nodes than this become TopLists
+  val pairBound: Int = 2
+
+  def restList(extra: List[Set[AbsVal]]): Set[AbsVal] =
+    if tooManyCombinations("list", extra) then Set(builderSummary("list", extra))
+    else combinations(extra).map(mkList(_, pairBound))
 
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match
     case Nil => seen
@@ -304,6 +341,9 @@ abstract class Analyzer:
     val command = s"dot -Tpdf result/${filename} -o result/${filename.replace(".dot", ".pdf")}"
     println("Executing command: " + command)
     command.!
+
+trait PairBound(override val pairBound: Int):
+  self: Analyzer =>
 
 trait Timeout(override val deadline: Deadline):
   self: Analyzer =>
