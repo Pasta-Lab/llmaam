@@ -24,10 +24,26 @@ class TestMicroBenchmarks extends FunSuite:
     assertEquals(answers(states), expected, source)
     assert(!states.contains(ErrState()), source)
 
+  // A list answer is a pair in the store, so its elements are read from the halting state.
+  private def checkList(source: String, expected: List[Set[AbsVal]]): Unit =
+    def elements(v: AbsVal, σᵥ: BStore): List[Set[AbsVal]] = v match
+      case PairVal(site) => σᵥ(carAddr(site)) :: σᵥ(cdrAddr(site)).toList.flatMap(elements(_, σᵥ))
+      case _ => Nil
+    val states = analyzer().run(program(source))
+    val lists = states.toList.collect { case VState(v, _, σᵥ, _, KHalt(), _) => elements(v, σᵥ) }
+    assertEquals(lists, List(expected), source)
+    assert(!states.contains(ErrState()), source)
+
   private def checkError(source: String): Unit =
     val states = analyzer().run(program(source))
     assert(states.contains(ErrState()), source)
     assertEquals(answers(states), Set.empty[AbsVal], source)
+
+  // An application that may be legal or not keeps its answers and also fails.
+  private def checkMayFail(source: String, expected: Set[AbsVal]): Unit =
+    val states = analyzer().run(program(source))
+    assertEquals(answers(states), expected, source)
+    assert(states.contains(ErrState()), source)
 
   test("terminal atoms are evaluated, including unbound variables"):
     check("1", Set(Num()))
@@ -45,7 +61,7 @@ class TestMicroBenchmarks extends FunSuite:
     check("((lambda (x y) y) 1 #t)", Set(Bool()))
     check("((lambda (x y z) (+ x y z)) 1 2 3)", Set(Num()))
     check("((lambda args args))", Set(NilVal()))
-    check("((lambda (x . rest) rest) 1 2 #t)", Set(PairVal(Num(), PairVal(Bool(), NilVal()))))
+    checkList("((lambda (x . rest) rest) 1 2 #t)", List(Set(Num()), Set(Bool())))
     check("((lambda (x . rest) x) 1 #t)", Set(Num()))
     checkError("((lambda (x) x))")
     checkError("((lambda () 1) 2)")
@@ -56,7 +72,7 @@ class TestMicroBenchmarks extends FunSuite:
     check("(let ((f +)) (f 1 2 3))", Set(Num()))
     check("((lambda (f) (f 1 2)) +)", Set(Num()))
     check("(let ((+ (lambda (x y) #t))) (+ 1 2))", Set(Bool()))
-    check("(list 1 #t)", Set(PairVal(Num(), PairVal(Bool(), NilVal()))))
+    checkList("(list 1 #t)", List(Set(Num()), Set(Bool())))
     check("(list)", Set(NilVal()))
     check("(input)", Set(Num()))
     check("(+)", Set(Num()))
@@ -152,3 +168,30 @@ class TestMicroBenchmarks extends FunSuite:
       assertEquals(answers(states), Set[AbsVal](Num()))
       assert(!states.contains(ErrState()))
     }
+
+  // Without define: a top-level define makes ErrState reachable by itself. After a weak update, a field may hold
+  // both the old and the new value in one store.
+  test("list primitives may fail on a list that may be improper or hold a non-character"):
+    val maybeImproper = "(let ((p (cons 1 (list)))) (set-cdr! p 5) p)"
+    checkMayFail(s"(length $maybeImproper)", Set(Num()))
+    checkMayFail(s"(vector-length (list->vector $maybeImproper))", Set(Num()))
+    checkMayFail(s"(car (append $maybeImproper (list 2)))", Set(Num()))
+    check(s"(car (append (list 1) $maybeImproper))", Set(Num()))
+    check("(cdr (append (list 1) 5))", Set(Num()))
+    checkMayFail("(let ((p (list #\\a))) (set-car! p 5) (list->string p))", Set(StrVal()))
+    checkMayFail("(let ((p (list #\\a))) (set-cdr! p #\\b) (list->string p))", Set(StrVal()))
+    // a cyclic list is not an error, and the walk over it ends
+    check("(let ((p (list 1 2))) (set-cdr! (cdr p) p) (length p))", Set(Num()))
+
+  test("a vector length or index is certainly illegal, may be illegal, or is certainly in range"):
+    checkMayFail("(vector-length (make-vector (input) 0))", Set(Num()))
+    checkError("(make-vector -1 0)")
+    checkError("(make-vector 2.0 0)")
+    // a known length decides a literal index also above the vector bound, where all positions share one field
+    check("(vector-ref (make-vector 20 #t) 19)", Set(Bool()))
+    check("(vector-ref (vector 1 2 3 4 5 6 7 8 #t) 0)", Set(Num(), Bool()))
+    checkError("(vector-ref (make-vector 20 #t) 20)")
+    checkError("(vector-ref (list->vector (list 1 2)) -1)")
+    checkError("(vector-ref (vector 1 2) 1.0)")
+    checkMayFail("(vector-ref (list->vector (list 1 2)) 1)", Set(Num()))
+    checkMayFail("(vector-ref (vector 1 #t) (input))", Set(Num(), Bool()))
