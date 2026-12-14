@@ -214,3 +214,24 @@ class TestMicroBenchmarks extends FunSuite:
     // the program's own map shadows the library's, and the library's car is the primitive
     assertEquals(answersOf("(let ((map (lambda (f l) 5))) (map car (list)))"), Set[AbsVal](Num()))
     assert(answersOf("(let ((car (lambda (p) 0))) (cdr (assv 1 (list (cons 1 #t)))))")(Bool()))
+
+  // An unsupported callee leaves its path unanalyzed (with a warning) instead of failing.
+  test("apply spreads a list over primitive callees"):
+    check("(apply + (list 1 2))", Set(Num()))
+    check("(apply + 1 2 (list 3))", Set(Num()))
+    check("(car (apply append (list (list 1) (list #t))))", Set(Num(), Bool()))
+    // lists around the four-element bound
+    check("(apply + (list 1 2 3))", Set(Num()))
+    check("(apply + (list 1 2 3 4))", Set(Num()))
+    check("(apply + (list 1 2 3 4 5))", Set(Num()))
+    check("(apply + 1 (list 2 3 4 5))", Set(Num()))
+    check("(car (apply append (list (list 1) (list 2) (list 3) (list #t))))", Set(Num(), Bool()))
+    checkError("(apply cons (list 1 2 3 4))")
+    assertEquals(answers(analyzer().run(program("(apply + (map (lambda (x) x) (list 1 2)))"))), Set[AbsVal](Num()))
+    // a cyclic list is not an error
+    check("(let ((l (list 1))) (set-cdr! l l) (apply + l))", Set(Num()))
+    checkError("(apply + (cons 1 2))")
+    checkError("(apply + 5)")
+    checkError("(apply 5 (list 1))")
+    val unsupported = analyzer().run(program("(apply (lambda (x) x) (list 1))"))
+    assert(answers(unsupported).isEmpty && !unsupported.contains(ErrState()))

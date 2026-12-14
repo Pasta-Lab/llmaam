@@ -151,3 +151,37 @@ def heapPrimitive(op: String, x: String, args: List[AExpr], vss: List[Set[AbsVal
   val (values, illegal, written) = result
   if illegal then unknownPrimitive(op, vss)
   (values, illegal || mayFail, written)
+
+// Merge spread argument values and summarize lengths >= 4 with four arguments.
+// Supported primitives have length-independent abstract semantics beyond arity 3.
+def applyPrimitive(x: String, args: List[AExpr], vss: List[Set[AbsVal]], σᵥ: BStore, vectorBound: Int)
+    : (Set[AbsVal], Boolean, BStore) = vss match
+  case fs :: rest if rest.nonEmpty =>
+    val (leading, l) = (rest.init, rest.last)
+    val depths = List.iterate(l, 5)(_.flatMap { case PairVal(site) => fetch(σᵥ, cdrAddr(site)); case _ => Set() })
+    val counts = (0 until 4).filter(depths(_)(NilVal())) ++
+      Option.when(depths(4).exists(v => isPair(v) || v == NilVal()))(4)
+    val elems = elementsOf(l, σᵥ)
+    val calls = fs.toList.flatMap {
+      case Prim(op) if op != "list" && op != "vector" && op != "apply" => counts.map { n =>
+        val argVals = leading ++ List.fill(n)(elems)
+        if lists(op) || vectors(op) then heapPrimitive(op, x, args.slice(1, rest.size), argVals, σᵥ, vectorBound)
+        else
+          val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(Set(_))))
+          (results.flatten, results.exists(_.isEmpty), Map(): BStore)
+      }
+      // unsupported: the path is dropped with a warning, the analysis being incomplete there, but not failed
+      case f @ (Prim(_) | Clo(_, _)) =>
+        val name = f match { case Prim(op) => op; case _ => "closure" }
+        println(s"Warning: unsupported (apply $name ...): this path is not analyzed")
+        Nil
+      case _ => Nil
+    }
+    // certainly illegal: every path of l ends in a non-list within four elements, or f is no procedure
+    val illegal = counts.isEmpty || fs.exists { case Prim(_) | Clo(_, _) => false; case _ => true }
+    if illegal then unknownPrimitive("apply", vss)
+    val failed = illegal || maybeImproper(l, σᵥ) || calls.exists(_._2)
+    (calls.flatMap(_._1).toSet, failed, calls.map(_._3).foldLeft(Map(): BStore)(_ ⊔ _))
+  case _ =>
+    unknownPrimitive("apply", vss)
+    (Set(), true, Map())

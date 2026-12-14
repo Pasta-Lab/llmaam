@@ -71,7 +71,7 @@ val cxrs = Set("caar", "cadr", "cdar", "cddr", "caadr", "caddr", "cdadr", "cdddr
 val lists = Set("cons", "list", "car", "cdr", "set-car!", "set-cdr!", "length", "append", "list->string") ++ cxrs
 val vectors = Set("vector", "make-vector", "vector-ref", "vector-set!", "vector-length", "list->vector", "vector->list")
 val primitives = arithmetic ++ relations ++ logic ++ predicates ++ strings ++ io ++ lists ++ vectors ++
-  Set("display", "input", "quote", "eq?", "eqv?", "equal?")
+  Set("display", "input", "quote", "eq?", "eqv?", "equal?", "apply")
 
 def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
   case "display" | "write" if vs.size == 1 => Set(UnitVal())
@@ -199,9 +199,10 @@ abstract class Analyzer:
         return ("var-unbound", Set(ErrState()))
       val succs = funVals.flatMap:
         case Prim(op) =>
-          // pairs and vectors take all argument values at once, other primitives each combination separately
+          // apply, pairs and vectors take all argument values at once, other primitives each combination separately
           val (values, failed, written) =
-            if lists(op) || vectors(op) then heapPrimitive(op, x, args, argVals, σᵥ, vectorBound)
+            if op == "apply" then applyPrimitive(x, args, argVals, σᵥ, vectorBound)
+            else if lists(op) || vectors(op) then heapPrimitive(op, x, args, argVals, σᵥ, vectorBound)
             else
               val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
               (results.flatten, results.exists(_.isEmpty), Map(): BStore)
@@ -232,7 +233,8 @@ abstract class Analyzer:
           val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
           Set(EState(target, ρ1, σᵥ1, σₖ1, KLet(x, ρ, body, kaddr), t1))
         case _ => Set(ErrState())
-      ("app", if succs.isEmpty then Set(ErrState()) else succs)
+      // an unsupported apply has no successor, but is not a failure (see applyPrimitive)
+      ("app", if succs.isEmpty && !funVals(Prim("apply")) then Set(ErrState()) else succs)
     case EState(Let(x, If(cnd, thn, els), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
       val cndVal = evalAtom(cnd, ρ, σᵥ)
