@@ -4,6 +4,7 @@ import scala.collection.mutable.{ListBuffer, HashMap}
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import llmaam.frontend.anf.{Expr, AExpr, CExpr, Let}
+import llmaam.frontend.scm as S
 import java.util.concurrent.TimeoutException
 
 import CExpr.*
@@ -36,6 +37,8 @@ enum AbsVal:
   case NilVal()
   case PairVal(site: String)                  // pairs and vectors live in the store, see Heap.scala
   case VecVal(site: String, size: Option[Int]) // None: length unknown
+  case EofVal()
+  case PortVal()                              // an input port, for the program's one input (see readInput)
   case Prim(op: String)
   case Clo(lam: Lambda, ρ: Env)
 
@@ -49,6 +52,8 @@ enum AbsVal:
     case NilVal() => "'()"
     case PairVal(site) => s"Pair($site)"
     case VecVal(site, size) => s"Vector($site${size.fold("")(n => s", $n")})"
+    case EofVal() => "#<eof>"
+    case PortVal() => "#<input-port>"
     case Prim(op) => op
     case Clo(lam, ρ) => s"⟨$lam, $ρ⟩"
 
@@ -62,10 +67,10 @@ val arithmetic = Set("+", "-", "*", "/", "%",
 val relations = Set(">", "<", ">=", "<=", "==", "!=", "=", "fl<", "fl<=", "fl=", "fl>")
 val logic = Set("&", "|", "and", "or", "!", "not")
 val predicates = Set("zero?", "odd?", "even?", "negative?", "integer?", "number?",
-  "string?", "char?", "symbol?", "boolean?", "procedure?", "null?", "pair?", "list?", "vector?")
+  "string?", "char?", "symbol?", "boolean?", "procedure?", "null?", "pair?", "list?", "vector?", "eof-object?")
 val strings = Set("string-length", "string-ref", "string-append", "string<?", "symbol->string",
   "string->symbol", "number->string", "char->integer", "char-alphabetic?", "char-numeric?", "char=?")
-val io = Set("error", "time", "newline", "write")
+val io = Set("error", "time", "newline", "write", "read", "open-input-file", "close-input-port")
 val cxrs = Set("caar", "cadr", "cdar", "cddr", "caadr", "caddr", "cdadr", "cdddr", "cadddr")
 // pairs and vectors, see Heap.scala
 val lists = Set("cons", "list", "car", "cdr", "set-car!", "set-cdr!", "length", "append", "list->string") ++ cxrs
@@ -85,7 +90,7 @@ def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
   case "not" | "!" if vs.size == 1 => Set(Bool())
   case "zero?" | "odd?" | "even?" | "negative?" if vs == List(Set(Num())) => Set(Bool())
   case "integer?" | "number?" | "string?" | "char?" | "symbol?" | "boolean?" | "procedure?" |
-       "null?" | "pair?" | "list?" | "vector?" if vs.size == 1 => Set(Bool())
+       "null?" | "pair?" | "list?" | "vector?" | "eof-object?" if vs.size == 1 => Set(Bool())
   case "and" | "or" | "&" | "|" if vs.forall(_ == Set(Bool())) => Set(Bool())
   case "+" | "*" | "gcd" | "bitwise-and" | "fl+" | "fl*" if vs.forall(_ == Set(Num())) => Set(Num())
   case "-" | "/" | "min" | "fl-" | "fl/" if vs.nonEmpty && vs.forall(_ == Set(Num())) => Set(Num())
@@ -96,6 +101,8 @@ def evalPrimOp(op: String, vs: List[Set[AbsVal]]): Set[AbsVal] = op match
        "->fl" | "flsqrt" | "flsin" | "flcos" | "flatan" | "real-part" | "imag-part" if vs == List(Set(Num())) => Set(Num())
   case "fl<" | "fl<=" | "fl=" | "fl>" if vs.nonEmpty && vs.forall(_ == Set(Num())) => Set(Bool())
   case o if relations(o) && vs.size >= 2 && vs.forall(_ == Set(Num())) => Set(Bool())
+  case "open-input-file" if vs == List(Set(StrVal())) => Set(PortVal())
+  case "close-input-port" if vs == List(Set(PortVal())) => Set(UnitVal())
   case "string-length" if vs == List(Set(StrVal())) => Set(Num())
   case "string-ref" if vs == List(Set(StrVal()), Set(Num())) => Set(CharVal())
   case "string-append" if vs.forall(_ == Set(StrVal())) => Set(StrVal())
@@ -202,6 +209,7 @@ abstract class Analyzer:
           // apply, pairs and vectors take all argument values at once, other primitives each combination separately
           val (values, failed, written) =
             if op == "apply" then applyPrimitive(x, args, argVals, σᵥ, vectorBound)
+            else if op == "read" then readInput(x, argVals, inputData)
             else if lists(op) || vectors(op) then heapPrimitive(op, x, args, argVals, σᵥ, vectorBound)
             else
               val results = combinations(argVals).map(vs => evalPrimOp(op, vs.map(v => Set(v))))
@@ -233,8 +241,8 @@ abstract class Analyzer:
           val σₖ1 = σₖ ⊔ Map(kaddr -> Set(k))
           Set(EState(target, ρ1, σᵥ1, σₖ1, KLet(x, ρ, body, kaddr), t1))
         case _ => Set(ErrState())
-      // an unsupported apply has no successor, but is not a failure (see applyPrimitive)
-      ("app", if succs.isEmpty && !funVals(Prim("apply")) then Set(ErrState()) else succs)
+      // an unsupported apply or read has no successor, but is not a failure (see applyPrimitive and readInput)
+      ("app", if succs.isEmpty && !funVals(Prim("apply")) && !funVals(Prim("read")) then Set(ErrState()) else succs)
     case EState(Let(x, If(cnd, thn, els), body), ρ, σᵥ, σₖ, k, _) =>
       val t1 = tick(s)
       val cndVal = evalAtom(cnd, ρ, σᵥ)
@@ -261,6 +269,11 @@ abstract class Analyzer:
 
   // vectors of known length up to this bound keep a field per position, see Heap.scala
   val vectorBound: Int = 8
+
+  // the program's fixed input as text, read as Scheme data (see readInput); None: read is unsupported
+  val input: Option[String] = None
+  lazy val inputData: Option[List[S.Expr]] =
+    input.map(text => S.SchemeParser.data(text).getOrElse(throw IllegalArgumentException("unreadable input")))
 
   @tailrec final def drive(todo: List[State], seen: Set[State]): Set[State] = todo match
     case Nil => seen
@@ -323,6 +336,9 @@ abstract class Analyzer:
     val command = s"dot -Tpdf result/${filename} -o result/${filename.replace(".dot", ".pdf")}"
     println("Executing command: " + command)
     command.!
+
+trait Input(override val input: Option[String]):
+  self: Analyzer =>
 
 trait VectorBound(override val vectorBound: Int):
   self: Analyzer =>

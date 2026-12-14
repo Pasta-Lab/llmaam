@@ -2,6 +2,7 @@ package llmaam.aam
 
 import scala.annotation.tailrec
 import llmaam.frontend.anf.AExpr
+import llmaam.frontend.scm as S
 import AbsVal.*
 
 // Pairs and vectors are allocated by site and weakly updated.
@@ -163,7 +164,7 @@ def applyPrimitive(x: String, args: List[AExpr], vss: List[Set[AbsVal]], σᵥ: 
       Option.when(depths(4).exists(v => isPair(v) || v == NilVal()))(4)
     val elems = elementsOf(l, σᵥ)
     val calls = fs.toList.flatMap {
-      case Prim(op) if op != "list" && op != "vector" && op != "apply" => counts.map { n =>
+      case Prim(op) if !Set("list", "vector", "apply", "read")(op) => counts.map { n =>
         val argVals = leading ++ List.fill(n)(elems)
         if lists(op) || vectors(op) then heapPrimitive(op, x, args.slice(1, rest.size), argVals, σᵥ, vectorBound)
         else
@@ -185,3 +186,39 @@ def applyPrimitive(x: String, args: List[AExpr], vss: List[Set[AbsVal]], σᵥ: 
   case _ =>
     unknownPrimitive("apply", vss)
     (Set(), true, Map())
+
+// (read) and (read port) return any datum of the program's fixed input, or EOF: read positions, file names and whether
+// a port is open are ignored. The lists and vectors read at x are one pair and one vector at x, holding every element.
+def readInput(x: String, vss: List[Set[AbsVal]], input: Option[List[S.Expr]]): (Set[AbsVal], Boolean, BStore) =
+  // a datum is a quoted literal: (list d ...), (cons d d) for a dotted list, (vector d ...) or an atom
+  def kind(d: S.Expr): AbsVal = d match
+    case S.IntLit(_) | S.FloatLit(_) | S.ComplexLit(_, _) => Num()
+    case S.StrLit(_) => StrVal()
+    case S.CharLit(_) => CharVal()
+    case S.BoolLit(_) => Bool()
+    case S.SSym(_) => SymVal()
+    case S.App(S.Var("list"), Nil) => NilVal()
+    case S.App(S.Var("vector"), _) => VecVal(x, None)
+    case S.App(S.Var("list" | "cons"), _) => PairVal(x)
+  def fields(d: S.Expr): BStore = d match
+    case S.App(S.Var("list"), ds) if ds.nonEmpty =>
+      val cdrs: Set[AbsVal] = if ds.size > 1 then Set(PairVal(x), NilVal()) else Set(NilVal())
+      ds.map(fields).foldLeft(Map(carAddr(x) -> ds.map(kind).toSet, cdrAddr(x) -> cdrs))(_ ⊔ _)
+    case S.App(S.Var("cons"), List(a, d)) =>
+      Map(carAddr(x) -> Set(kind(a)), cdrAddr(x) -> Set(kind(d))) ⊔ fields(a) ⊔ fields(d)
+    case S.App(S.Var("vector"), ds) => ds.map(fields).foldLeft(Map(elementsAddr(x) -> ds.map(kind).toSet))(_ ⊔ _)
+    case _ => Map()
+  vss match
+    case Nil | List(_) =>
+      val illegal = vss.headOption.exists(_.exists(_ != PortVal()))
+      if illegal then unknownPrimitive("read", vss)
+      (input, vss.headOption.forall(_(PortVal()))) match
+        case (Some(data), true) =>
+          (data.map(kind).toSet + EofVal(), illegal, data.map(fields).foldLeft(Map(): BStore)(_ ⊔ _))
+        case (None, true) =>
+          println("Warning: unsupported (read) without an input: this path is not analyzed")
+          (Set(), illegal, Map())
+        case _ => (Set(), illegal, Map())
+    case _ =>
+      unknownPrimitive("read", vss)
+      (Set(), true, Map())

@@ -235,3 +235,24 @@ class TestMicroBenchmarks extends FunSuite:
     checkError("(apply 5 (list 1))")
     val unsupported = analyzer().run(program("(apply (lambda (x) x) (list 1))"))
     assert(answers(unsupported).isEmpty && !unsupported.contains(ErrState()))
+
+  // Every read returns any datum of the fixed input, or EOF; without an input, read is unsupported, not failing.
+  test("read returns the kinds of the program's fixed input, or EOF"):
+    def analyze(input: String, source: String): (Set[AbsVal], Boolean) =
+      val states = (new Analyzer with ZeroCFA with P4FContAlloc with Input(Some(input))).run(program(source))
+      (answers(states), states.contains(ErrState()))
+    assertEquals(analyze("1 2", "(read)"), (Set[AbsVal](Num(), EofVal()), false))
+    assertEquals(analyze("", "(read)"), (Set[AbsVal](EofVal()), false))
+    assertEquals(analyze("; first\n#;(skipped) 1 ; last", "(read)"), (Set[AbsVal](Num(), EofVal()), false))
+    val port = "(let ((p (open-input-file \"f\"))) (let ((d (read p))) (close-input-port p) d))"
+    assertEquals(analyze("1", port), (Set[AbsVal](Num(), EofVal()), false))
+    assertEquals(analyze("(1 #t) #(\"s\")", "(car (read))")._1, Set[AbsVal](Num(), Bool()))
+    assertEquals(analyze("(1 #t) #(\"s\")", "(vector-ref (read) 0)")._1, Set[AbsVal](StrVal()))
+    assertEquals(analyze("1", "(eof-object? (read))"), (Set[AbsVal](Bool()), false))
+    assertEquals(analyze("1", "(read 5)"), (Set.empty[AbsVal], true))
+    assertEquals(analyze("1", "(apply read (list))"), (Set.empty[AbsVal], false))
+    val unsupported = analyzer().run(program("(read)"))
+    assert(answers(unsupported).isEmpty && !unsupported.contains(ErrState()))
+    // without an input, certain errors are still errors
+    checkError("(read 5)")
+    checkError("(read 1 2)")

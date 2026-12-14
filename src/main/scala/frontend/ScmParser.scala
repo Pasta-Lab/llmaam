@@ -175,6 +175,8 @@ object SchemeParser extends SchemeTokenParser:
 
   def expr: Parser[Expr] = datum >> (d => checked(expression(d)))
   def program: Parser[Expr] = rep(comment) ~> rep(expr <~ rep(comment)) ^^ sequence
+  // input data, each datum as its quoted literal rather than as a program
+  def data(input: String): Option[List[Expr]] = apply(rep(datum >> (d => checked(quoted(d, 0)))) <~ rep(comment), input)
   def apply(input: String): Option[Expr] = apply(program, input)
   def apply[T](pattern: Parser[T], input: String): Option[T] = parseAll(pattern, input) match
     case Success(value, _) => Some(value)

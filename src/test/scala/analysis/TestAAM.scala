@@ -28,7 +28,7 @@ def testAnalyzer[T <: Analyzer](analyzer: T, program: Expr, name: String, printN
   */
 
 class TestAAMBenchmarks extends FunSuite:
-  import llmaam.benchmarks.benchmarks
+  import llmaam.benchmarks.{benchmarks, inputOf}
   override val munitTimeout = 6.minutes
 
   val benchmarkRoot = Path.of("benchmarks")
@@ -37,7 +37,7 @@ class TestAAMBenchmarks extends FunSuite:
     test(name):
       reset
       val program = SchemeParser.parseFile(path.toString).get.toANF
-      val analyzer = new Analyzer with ZeroCFA with TgtContAlloc with Timeout(5.minutes.fromNow)
+      val analyzer = new Analyzer with ZeroCFA with TgtContAlloc with Timeout(5.minutes.fromNow) with Input(inputOf(path))
       try
         testAnalyzer(analyzer, program, name, false)
       catch case e: TimeoutException =>

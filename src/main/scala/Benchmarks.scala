@@ -29,6 +29,11 @@ val benchmarks = Using.resource(Files.walk(Path.of("benchmarks"))) { paths =>
     .toList.sorted
 }
 
+// A benchmark's fixed input: the file next to it with the extension .input, for every read (see readInput).
+def inputOf(path: Path): Option[String] =
+  val file = Path.of(path.toString.replaceAll("\\.(scm|sch)$", ".input"))
+  Option.when(Files.exists(file))(Files.readString(file))
+
 // Some microbenchmarks
 
 val app1 = program("((lambda (x) (+ x 1)) 2)")
