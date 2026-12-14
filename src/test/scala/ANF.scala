@@ -188,6 +188,17 @@ class TestANF extends FunSuite:
     }
     assert(error.getMessage.contains("macro expansion"))
 
+  test("the list library is added only for procedures the program uses without defining them"):
+    def both(source: String): (E, E) =
+      reset
+      val plain = normalize(parse(source))
+      reset
+      (plain, parse(source).toANF)
+    val (plain, own) = both("(define (map f l) l) (let ((reverse car)) (reverse (map car (list))))")
+    assertEquals(own, plain)
+    val (plain2, used) = both("(map car (list))")
+    assertNotEquals(used, plain2)
+
 class TestANFBenchmarks extends FunSuite:
   import llmaam.benchmarks.benchmarks
   benchmarks.foreach { path =>

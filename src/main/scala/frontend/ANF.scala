@@ -178,5 +178,21 @@ private class Normalizer(assigned: Set[String]):
       throw new IllegalArgumentException(s"ANF requires macro expansion: ${d.pretty}")
     case other => throw new IllegalArgumentException(s"Unsupported Scheme AST: $other")
 
+// ANF renames every binder, so a name left in a normalized program is free in it.
+private def isFree(x: String, e: Expr | CExpr): Boolean = e match
+  case AExpr.Var(y) => y == x
+  case AExpr.Lam(_, body) => isFree(x, body)
+  case AExpr.RestLam(_, _, body) => isFree(x, body)
+  case Let(_, rhs, body) => isFree(x, rhs) || isFree(x, body)
+  case CExpr.Value(a) => isFree(x, a)
+  case CExpr.App(f, args) => (f :: args).exists(isFree(x, _))
+  case CExpr.If(c, t, f) => isFree(x, c) || isFree(x, t) || isFree(x, f)
+  case CExpr.SetVar(y, a) => y == x || isFree(x, a)
+  case _ => false
+
 extension (e: S.Expr)
-  def toANF: Expr = normalize(e)
+  // Library procedures the program uses without defining are defined around it, so its own definitions shadow them.
+  def toANF: Expr =
+    val program = normalize(e)
+    val used = library.filter((x, _) => isFree(x, program))
+    if used.isEmpty then program else normalize(S.Letrec(used.map(S.Bind(_, _)), e))

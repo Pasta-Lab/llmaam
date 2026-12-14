@@ -195,3 +195,22 @@ class TestMicroBenchmarks extends FunSuite:
     checkError("(vector-ref (vector 1 2) 1.0)")
     checkMayFail("(vector-ref (list->vector (list 1 2)) 1)", Set(Num()))
     checkMayFail("(vector-ref (vector 1 #t) (input))", Set(Num(), Bool()))
+
+  // ErrState is reachable anyway (letrec placeholders, unknown booleans from null?), so only answers are checked.
+  test("list library procedures are defined around a program that uses them without defining them"):
+    def answersOf(source: String): Set[AbsVal] = answers(analyzer().run(program(source)))
+    assertEquals(answersOf("(car (reverse (list 1 #t)))"), Set[AbsVal](Num(), Bool()))
+    assertEquals(answersOf("(car (map (lambda (x) (+ x 1)) (list 1)))"), Set[AbsVal](Num()))
+    assertEquals(answersOf("(cdr (car (map cons (list 1) (list #t))))"), Set[AbsVal](Bool()))
+    assertEquals(answersOf("(for-each (lambda (x) x) (list 1))"), Set[AbsVal](UnitVal()))
+    assertEquals(answersOf("(for-each (lambda (x y) x) (list 1) (list 2))"), Set[AbsVal](UnitVal()))
+    val twoLists = "(let ((acc (list))) (for-each (lambda (x y) (set! acc (cons y acc))) (list 1) (list #t)) (car acc))"
+    assertEquals(answersOf(twoLists), Set[AbsVal](Bool()))
+    // a search's recursive call also returns to the outer call (0CFA), so its answers are checked by containment
+    assert(answersOf("(car (memq 'b (list 'a 'b)))")(SymVal()))
+    assert(answersOf("(memq 'z (list 'a))")(Bool()))
+    assert(Set[AbsVal](Num(), Bool()).subsetOf(answersOf("(car (member 1 (list #t 1)))")))
+    assert(Set[AbsVal](Bool(), StrVal()).subsetOf(answersOf("(cdr (assv 2 (list (cons 1 #t) (cons 2 \"s\"))))")))
+    // the program's own map shadows the library's, and the library's car is the primitive
+    assertEquals(answersOf("(let ((map (lambda (f l) 5))) (map car (list)))"), Set[AbsVal](Num()))
+    assert(answersOf("(let ((car (lambda (p) 0))) (cdr (assv 1 (list (cons 1 #t)))))")(Bool()))
