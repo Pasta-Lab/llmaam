@@ -1,6 +1,6 @@
 package llmaam.frontend.scm
 
-// TODO: refactor/unify these Scheme AST to Syntax.scala in the parent folder
+// Scheme reader AST, normalized into ANF before analysis.
 
 trait Expr
 trait AtomExpr
@@ -14,25 +14,15 @@ case class SyntaxForm(datum: Datum) extends Expr
 case class Bind(x: String, e: Expr) {
   def toSet = SetVar(x, e)
 }
-
-case class Let(bds: List[Bind], body: Expr) extends Expr {
-  def toApp: App = {
-    val args = bds map { case Bind(name, _) => name }
-    val vals = bds map { case Bind(_, value) => value }
-    App(Lam(args, body), vals)
-  }
-}
-
-case class Lrc(bds: List[Bind], body: Expr) extends Expr {
-  def toApp: App =
-    Let(bds.map { case Bind(x, _) => Bind(x, Void()) },
-      Begin(bds.map(_.toSet) ++ List(body))).toApp
-}
+case class Let(bds: List[Bind], body: Expr) extends Expr
+case class Letrec(bds: List[Bind], body: Expr) extends Expr
 
 case class IntLit(x: Int) extends Expr with AtomExpr
 case class FloatLit(x: Double) extends Expr with AtomExpr
 case class BoolLit(x: Boolean) extends Expr with AtomExpr
 case class CharLit(x: Char) extends Expr with AtomExpr
+case class StrLit(x: String) extends Expr with AtomExpr
+case class ComplexLit(real: Double, imag: Double) extends Expr with AtomExpr
 case class If(cnd: Expr, thn: Expr, els: Expr) extends Expr with AtomExpr
 
 sealed trait CondBrTrait
@@ -73,8 +63,17 @@ private def renderScheme(e: Expr, generatedPrefix: String): String =
     case CharLit(' ') => "#\\space"
     case CharLit('\n') => "#\\newline"
     case CharLit(c) => "#\\" + c
+    case StrLit(s) =>
+      // Escape only what the reader's escape processing turns back into the same characters.
+      "\"" + s.flatMap {
+        case '\\' => "\\\\"
+        case '"' => "\\\""
+        case '\n' => "\\n"
+        case c => c.toString
+      } + "\""
     case IntLit(n) => n.toString
     case FloatLit(n) => n.toString
+    case ComplexLit(r, i) => s"$r${if i.toString.startsWith("-") then "" else "+"}${i}i"
     case BoolLit(b) => if b then "#t" else "#f"
     case SetVar(x, rhs) => s"(set! ${name(x)} ${render(rhs)})"
     case Define(x, rhs) => s"(define ${name(x)} ${render(rhs)})"
@@ -86,7 +85,7 @@ private def renderScheme(e: Expr, generatedPrefix: String): String =
       val formals = if params.isEmpty then name(rest) else parens(params.map(name) ++ List(".", name(rest)))
       s"(lambda $formals ${render(body)})"
     case Let(bs, body) => s"(let ${bindings(bs)} ${render(body)})"
-    case Lrc(bs, body) => s"(letrec ${bindings(bs)} ${render(body)})"
+    case Letrec(bs, body) => s"(letrec ${bindings(bs)} ${render(body)})"
     case Cond(bs) =>
       val last = bs.length - 1
       val clauses = bs.zipWithIndex.map {
@@ -117,8 +116,10 @@ extension (e: Expr)
     case Void() => 1
     case SSym(x) => 1
     case CharLit(x)   => 1
+    case StrLit(x)    => 1
     case IntLit(x)    => 1
     case FloatLit(x)  => 1
+    case ComplexLit(r, i) => 1
     case BoolLit(x)   => 1
     case SetVar(x, e)  => 1 + e.size
     case Define(x, e) => 1 + e.size
@@ -147,8 +148,10 @@ extension (e: Expr)
       case Void() => Set()
       case SSym(x) => Set()
       case CharLit(x)   => Set()
+      case StrLit(x)    => Set()
       case IntLit(x)    => Set()
       case FloatLit(x)  => Set()
+      case ComplexLit(r, i) => Set()
       case BoolLit(x)   => Set()
       case SetVar(x, e)  => e.free
       case Define(x, e) => e.free - x
@@ -177,8 +180,10 @@ object AlphaRenamer {
       case Void() => (e, map)
       case SSym(x) => (e, map)
       case CharLit(x)   => (e, map)
+      case StrLit(x)    => (e, map)
       case IntLit(x)    => (e, map)
       case FloatLit(x)  => (e, map)
+      case ComplexLit(r, i) => (e, map)
       case BoolLit(x)   => (e, map)
       case SetVar(x, e)  =>
         val (ne, nm) = alpha(e, map)

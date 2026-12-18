@@ -1,178 +1,85 @@
 package llmaam.benchmarks
 
-import llmaam.syntax.Expr
-import llmaam.syntax.Expr.*
+import llmaam.frontend.anf.{Expr, toANF}
+import llmaam.frontend.scm.SchemeParser
+import scala.util.Using
+import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
-def BinOp(op: String, left: Expr, right: Expr): Expr = PrimOp(op, List(left, right))
-def UnaryOp(op: String, operand: Expr): Expr = PrimOp(op, List(operand))
+// Some micro benchmarks.
 
-val app1 = App(
-  Lam("x", BinOp("+", Var("x"), Lit(1))),
-  Lit(2)
+private def program(source: String): Expr =
+  SchemeParser(source).getOrElse(throw new IllegalArgumentException(s"Invalid example: $source")).toANF
+
+val excluded = Set(
+  // Unsupported syntax forms.
+  "benchmarks/oaam/CM.sch",
+  "benchmarks/oaam/toplas98/handle.scm",
+  "benchmarks/oaam/toplas98/nucleic2.sch",
+  "benchmarks/oaam/toplas98/splay.scm"
 )
 
-// A minimal non-terminating program:
-// (λx. x x) (λx. x x)
-val omega = App(
-  Lam("x", App(Var("x"), Var("x"))),
-  Lam("x", App(Var("x"), Var("x")))
-)
+// Benchmark programs collected in folder `benchmarks`.
+// Some programs with macros are excluded.
 
-// Same omega combinator but has not renamed:
-// (λx. x x) (λy. y y)
-val omega2 = App(
-  Lam("x", App(Var("x"), Var("x"))),
-  Lam("y", App(Var("y"), Var("y")))
-)
+val benchmarks = Using.resource(Files.walk(Path.of("benchmarks"))) { paths =>
+  paths.iterator.asScala
+    .filter(_.toString.matches(".*\\.(scm|sch)"))
+    .filterNot(p => excluded(p.toString))
+    .toList.sorted
+}
 
-// letrec f = λx. f(1) in f(2)
-val nonterm_let = Letrec("f", Lam("x", App(Var("f"), Lit(1))), App(Var("f"), Lit(2)))
+// A benchmark's fixed input: the file next to it with the extension .input, for every read (see readInput).
+def inputOf(path: Path): Option[String] =
+  val file = Path.of(path.toString.replaceAll("\\.(scm|sch)$", ".input"))
+  Option.when(Files.exists(file))(Files.readString(file))
 
-/*
-let id = λz. z in
-let x = id(1) in
-let y = id(2) in
-x
-*/
-val stack = Let("id", Lam("z", Var("z")),
-  Let("x", App(Var("id"), Lit(1)),
-    Let("y", App(Var("id"), Lit(2)),
-      Var("x"))))
+// Some microbenchmarks
 
-/*
-let id = λz. z in
-let idid = λw. id(w) in
-let x = idid(1) in
-let y = idid(2) in
-x
-*/
-val stack2 = Let("id", Lam("z", Var("z")),
-  Let("idid", Lam("w", App(Var("id"), Var("w"))),
-    Let("x", App(Var("idid"), Lit(1)),
-      Let("y", App(Var("idid"), Lit(2)),
-        Var("x")))))
+val app1 = program("((lambda (x) (+ x 1)) 2)")
 
-/*
-let id = λz. z in
-id(2) + id(2)
-*/
-val binopid = Let("id", Lam("z", Var("z")),
-  BinOp("+", App(Var("id"), Lit(2)), App(Var("id"), Lit(2))))
+// Minimal non-terminating programs.
+val omega = program("((lambda (x) (x x)) (lambda (x) (x x)))")
+val omega2 = program("((lambda (x) (x x)) (lambda (y) (y y)))")
+val nonterm_let = program("(letrec ((f (lambda (x) (f 1)))) (f 2))")
 
-/*
-let id = λz. z in
-id(1) + id(2)
-*/
-val binopid2 = Let("id", Lam("z", Var("z")),
-  BinOp("+", App(Var("id"), Lit(1)), App(Var("id"), Lit(2))))
+val stack = program("""
+  (let ((id (lambda (z) z)))
+    (let* ((x (id 1)) (y (id 2))) x))
+""")
 
-/*
-let id = λx. x in
-id(1) + begin
-  let x = id(1) in x
-  let y = id(2) in y
-end
- */
-val begin1 = Let("id", Lam("x", Var("x")),
-  BinOp("+",
-    App(Var("id"), Lit(1)),
-    Begin(List(
-      Let("x", App(Var("id"), Lit(1)), Var("x")),
-      Let("y", App(Var("id"), Lit(2)), Var("y"))
-    ))
-  )
-)
+val stack2 = program("""
+  (let* ((id (lambda (z) z))
+         (idid (lambda (w) (id w)))
+         (x (idid 1))
+         (y (idid 2)))
+    x)
+""")
 
-/*
-begin
-  let x = 1 in x
-  let y = 2 in y
-  x + y
-end
-*/
-val beginscope = Begin(List(
-  Let("x", Lit(1), Var("x")),
-  Let("y", Lit(2), Var("y")),
-  BinOp("+", Var("x"), Var("y"))
-))
+val binopid = program("(let ((id (lambda (z) z))) (+ (id 2) (id 2)))")
+val binopid2 = program("(let ((id (lambda (z) z))) (+ (id 1) (id 2)))")
 
-/*
-let id = λx. x in
-id(1) + begin
-end
- */
-// Note: Racket/Scheme does not allow empty begin
-val beginnil = Let("id", Lam("x", Var("x")),
-  BinOp("+",
-    App(Var("id"), Lit(1)),
-    Begin(List())
-  )
-)
+val begin1 = program("""
+  (let ((id (lambda (x) x)))
+    (+ (id 1) (begin (let ((x (id 1))) x) (let ((y (id 2))) y))))
+""")
 
-/*
-if 1 > 0 then 2 + 3 else 4 - 5
- */
-val if1 = If(
-  BinOp(">", Lit(1), Lit(0)),
-  BinOp("+", Lit(2), Lit(3)),
-  BinOp("-", Lit(4), Lit(5))
-)
+// The final x and y are deliberately unbound.
+val beginscope = program("(begin (let ((x 1)) x) (let ((y 2)) y) (+ x y))")
+val beginnil = program("(let ((id (lambda (x) x))) (+ (id 1) (begin)))")
+val if1 = program("(if (> 1 0) (+ 2 3) (- 4 5))")
+val iferr = program("(if (> 1 #t) (+ 2 3) (- 4 5))")
 
-val iferr = If(
-  BinOp(">", Lit(1), Lit(true)), // 1 cannot be compared to true
-  BinOp("+", Lit(2), Lit(3)),
-  BinOp("-", Lit(4), Lit(5))
-)
+// Loops use recursive Scheme procedures before ANF normalization.
+val while1 = program("""
+  (let ((i 0) (one 1))
+    (let loop () (if (< i 3) (begin (+ 4 5) (loop)) (void))))
+""")
+val while2 = program("""
+  (let ((i 0) (one 1))
+    (let loop () (if (< i 3) (begin (set! i (+ i one)) (loop)) (void)))
+    3)
+""")
 
-/*
-let i = 0 in
-while i < 3 do
-  4 + 5
- */
-val while1 = Let("i", Lit(0),
-  Let("one", Lit(1),
-    While(
-      BinOp("<", Var("i"), Lit(3)),
-      BinOp("+", Lit(4), Lit(5))
-    )
-  )
-)
-
-/*
-let i = 0 in
-let one = 1 in begin
-  while i < 3 do
-    set! i (i + one)
-  3
-end
- */
-val while2 = Let("i", Lit(0),
-  Let("one", Lit(1),
-    Begin(
-      List(
-        While(
-          BinOp("<", Var("i"), Lit(3)),
-          SetVar("i", BinOp("+", Var("i"), Var("one")))
-        ),
-        Lit(3)
-      )
-    )
-  )
-)
-
-/*
-(λy. let x = 2 in x + y) (let x = 1 in x)
- */
-val shadowapp = App(
-  Lam("y", Let("x", Lit(2), BinOp("+", Var("x"), Var("y")))),
-  Let("x", Lit(1), Var("x"))
-)
-
-/*
-(let x = 2 in x) + (let x = 1 in x)
- */
-val shadowbinop = BinOp(
-  "+",
-  Let("x", Lit(2), Var("x")),
-  Let("x", Lit(1), Var("x"))
-)
+val shadowapp = program("((lambda (y) (let ((x 2)) (+ x y))) (let ((x 1)) x))")
+val shadowbinop = program("(+ (let ((x 2)) x) (let ((x 1)) x))")

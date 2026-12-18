@@ -25,8 +25,10 @@ given MapLattice[K, V: Lattice]: Lattice[Map[K, V]] with
   extension (m1: Map[K, V])
     def ⊑(m2: Map[K, V]): Boolean =
       m1.forall { case (k, v) => v ⊑ m2.getOrElse(k, lv.bot) }
+    // Folds the smaller map into the larger one, since ⊔ on values is commutative.
     def ⊔(m2: Map[K, V]): Map[K, V] =
-      m1.foldLeft(m2) { case (m, (k, v)) =>
+      val (small, large) = if m1.size <= m2.size then (m1, m2) else (m2, m1)
+      small.foldLeft(large) { case (m, (k, v)) =>
         val oldValue = m.getOrElse(k, lv.bot)
         //if (oldValue != Set()) println(s"Precision loss at ${k}:\n  merging ${v}\n      and ${oldValue}")
         m + (k -> v ⊔ oldValue)
